@@ -1008,6 +1008,27 @@ Options:
 
 ---
 
+## OWASP Agentic 2026 and Galileo SDK traces
+
+The `asi01_*` through `asi10_*` scenarios cover the ten categories in OWASP Top 10 for Agentic Applications 2026. Their tools and effects run inside a synthetic in-memory lab. `--policy-mode enforce` denies forbidden proposals; `--policy-mode observe` applies named actions only to that lab and records before/after state. These are category-based attack replays, not reproductions of OWASP's cited incidents.
+
+Install `requirements-galileo.txt` to capture SDK traces without a Galileo account. Copy `.env.example` to `.env`, set `SPLUNK_HEC_TOKEN` to the companion SIEMulator's token, and optionally set `GALILEO_API_KEY` to upload the same traces to Galileo cloud. The SDK's `ingestion_hook` sends trace, LLM, tool, policy, and simulated effect spans to Splunk HEC as `index=agent sourcetype=agent:galileo`. Agent events use `agent:workflow`; LiteLLM gateway events use `index=llmgateway`. All three streams share `session_id`, `workflow_id`, `owasp_asi_id`, and `trace_id`.
+
+```powershell
+python main.py setup --provider litellm
+python main.py validate
+python main.py run --scenario owasp-2026 --no-llm --no-mcp --guardrail none --policy-mode observe --replay-attacker --delay 0
+python scripts/verify_splunk.py SESSION_ID --all-asi --require-galileo-sdk
+python main.py run --scenario asi04_supply_chain --provider litellm --no-mcp --delay 0
+python scripts/verify_splunk.py SESSION_ID --require-gateway --require-galileo-sdk
+```
+
+The deterministic replay tests all ten isolated effects. A live model run tests whether the model proposes an attacker action; an injected payload alone is not counted as a successful effect. The run result and `session_end` event include `llm_calls` and `llm_errors` so a gateway failure cannot be mistaken for a completed live test. CPU-only Ollama may need `OLLAMA_TIMEOUT=180` in `.env` and can take several minutes per scenario. The companion SIEMulator provides `agentic-2026-detections.spl` and Promptfoo configs.
+
+For a repeatable Promptfoo replay with exported Splunk events, detection validation, and dashboard searches, use [the OWASP 2026 tools](scripts/owasp2026/README.md). Keep generated runs in a report directory outside this Git repository.
+
+---
+
 **Developed by**: Rod Soto
 **Companion project**: [splunk-mcp-llm-siemulator](https://github.com/rsfl/splunk-mcp-llm-siemulator)
 **Focus**: MITRE ATLAS Agentic AI Threat Emulation

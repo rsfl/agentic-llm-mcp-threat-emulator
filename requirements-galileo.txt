@@ -1,0 +1,2 @@
+-r requirements.txt
+galileo==2.7.0

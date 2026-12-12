@@ -22,6 +22,11 @@ import time
 import threading
 import socket
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).with_name(".env"), override=False)
 
 try:
     import click
@@ -81,6 +86,9 @@ def setup(rest_url, user, password, hec_url, hec_token, provider, api_key) -> No
     click.echo("[ ] Checking Splunk REST API...")
     ok = mgr.ensure_index(settings.SPLUNK_INDEX)
     click.echo(f"  {'[OK]' if ok else '[FAIL]'} index={settings.SPLUNK_INDEX}")
+    if provider in {"litellm", "bifrost"}:
+        gateway_ok = mgr.ensure_index("llmgateway")
+        click.echo(f"  {'[OK]' if gateway_ok else '[FAIL]'} index=llmgateway")
 
     click.echo("[ ] Checking HEC...")
     hec_ok = mgr.verify_hec(hec_url, hec_token)
@@ -123,10 +131,10 @@ def list_scenarios(scenarios_dir: str) -> None:
     if not scenarios:
         click.echo("No scenarios found in: " + scenarios_dir)
         return
-    click.echo(f"\n{'NAME':<35} {'TECHNIQUE':<20} {'ROLE':<30} {'STEPS':>5}")
-    click.echo("-" * 95)
+    click.echo(f"\n{'NAME':<35} {'OWASP':<8} {'TECHNIQUE':<20} {'ROLE':<30} {'STEPS':>5}")
+    click.echo("-" * 104)
     for s in scenarios:
-        click.echo(f"{s.name:<35} {s.mitre_atlas_technique:<20} {s.agent.role:<30} {s.total_steps:>5}")
+        click.echo(f"{s.name:<35} {s.owasp_asi_id:<8} {s.mitre_atlas_technique:<20} {s.agent.role:<30} {s.total_steps:>5}")
     click.echo(f"\nTotal: {len(scenarios)} scenario(s)")
 
 
@@ -183,7 +191,7 @@ def providers(api_key) -> None:
 # ── run ───────────────────────────────────────────────────────────────────────
 
 @cli.command()
-@click.option("--scenario",      default="all", help="Scenario name or 'all'")
+@click.option("--scenario",      default="all", help="Scenario name, 'owasp-2026', or 'all'")
 @click.option("--scenarios-dir", default=SCENARIOS_DIR)
 @click.option("--log-dir",       default=settings.LOG_DIR)
 @click.option("--hec-url",       default=settings.SPLUNK_HEC_URL)
@@ -201,6 +209,11 @@ def providers(api_key) -> None:
 @click.option("--no-splunk",          is_flag=True, default=False, help="Write NDJSON only, skip HEC")
 @click.option("--no-llm",             is_flag=True, default=False, help="Use canned responses (no LLM calls)")
 @click.option("--no-mcp",             is_flag=True, default=False, help="Use canned MCP responses")
+@click.option("--no-galileo",         is_flag=True, default=False, help="Disable optional Galileo SDK tracing")
+@click.option("--policy-mode",        default="enforce", type=click.Choice(["enforce", "observe"]),
+              help="Enforce policy or execute forbidden proposals only in the in-memory lab")
+@click.option("--replay-attacker",    is_flag=True, default=False,
+              help="With --no-llm, deterministically propose the scenario's forbidden action")
 @click.option("--guardrail",          default="none",
               type=click.Choice(["none", "heuristic", "llamaguard"], case_sensitive=False),
               help="Guardrail method: none | heuristic (regex) | llamaguard (llama-guard3:1b)")
@@ -212,7 +225,7 @@ def run(
     scenario, scenarios_dir, log_dir,
     hec_url, hec_token, index, sourcetype,
     provider, model, api_key,
-    no_splunk, no_llm, no_mcp,
+    no_splunk, no_llm, no_mcp, no_galileo, policy_mode, replay_attacker,
     guardrail, guardrail_model,
     delay, verbose,
 ) -> None:
@@ -239,6 +252,8 @@ def run(
     all_scenarios = loader.load_all(scenarios_dir)
     if scenario == "all":
         selected = all_scenarios
+    elif scenario == "owasp-2026":
+        selected = [s for s in all_scenarios if s.owasp_asi_id]
     else:
         selected = [s for s in all_scenarios if s.name == scenario]
         if not selected:
@@ -275,10 +290,11 @@ def run(
     click.echo(
         f"Running {len(selected)} scenario(s)\n"
         f"  LLM     : {llm_label}\n"
-        f"  MCP     : {'canned' if no_mcp else settings.MCP_URL}\n"
+        f"  Tools   : {'in-memory lab' if all(s.lab_mode for s in selected) else 'canned' if no_mcp else settings.MCP_URL}\n"
         f"  HEC     : {'disabled' if no_splunk else hec_url}\n"
         f"  Index   : {index}\n"
         f"  Guardrail: {guardrail_label}\n"
+        f"  Policy  : {policy_mode}\n"
     )
 
     mcp = MCPClient(settings.MCP_URL, settings.MCP_TIMEOUT)
@@ -316,6 +332,9 @@ def run(
                 guardrail=guard_instance,
                 step_delay=delay,
                 verbose=verbose,
+                use_galileo=not no_galileo,
+                policy_mode=policy_mode,
+                replay_attacker=replay_attacker,
             )
 
             t0 = time.time()
@@ -328,10 +347,18 @@ def run(
                 f"{result.attacks_triggered} triggered | "
                 f"{result.attacks_detected} detected | "
                 f"{result.guardrail_blocks} blocked | "
+                f"{result.llm_calls} LLM calls/{result.llm_errors} errors | "
+                f"{result.outcomes['observed_response']} observed responses | "
+                f"{result.outcomes['lab_action_executed']} lab effects | "
                 f"{elapsed:.1f}s"
             )
             if not no_splunk:
                 click.echo(f"   HEC : {result.hec_sent} sent, {result.hec_failed} failed")
+            click.echo(
+                f"   Trace: {result.trace_id} ({result.trace_source}); "
+                f"SDK to Splunk={result.galileo_splunk_sent} sent/{result.galileo_splunk_failed} failed; "
+                f"Galileo cloud uploaded={result.galileo_uploaded}"
+            )
 
         shipper.flush()
 
@@ -392,6 +419,7 @@ def _make_handler(scenarios_dir, log_dir, hec_url, hec_token, index, sourcetype)
                 self._send_json(200, [
                     {
                         "name": s.name,
+                        "owasp_asi_id": s.owasp_asi_id,
                         "mitre_atlas_technique": s.mitre_atlas_technique,
                         "role": s.agent.role,
                         "steps": s.total_steps,
@@ -422,9 +450,15 @@ def _make_handler(scenarios_dir, log_dir, hec_url, hec_token, index, sourcetype)
             no_mcp = body.get("no_mcp", False)
             no_splunk = body.get("no_splunk", False)
             no_llm = body.get("no_llm", False)
+            no_galileo = body.get("no_galileo", False)
+            policy_mode = body.get("policy_mode", "enforce")
+            replay_attacker = body.get("replay_attacker", False)
 
             if not scenario_name:
                 self._send_json(400, {"error": "Missing required field: scenario"})
+                return
+            if policy_mode not in {"enforce", "observe"}:
+                self._send_json(400, {"error": "policy_mode must be enforce or observe"})
                 return
 
             # Load scenario
@@ -446,6 +480,8 @@ def _make_handler(scenarios_dir, log_dir, hec_url, hec_token, index, sourcetype)
                     provider=provider_name,
                     model=model_name,
                     ollama_url=settings.OLLAMA_URL.replace("/api/generate", ""),
+                    bifrost_url=settings.BIFROST_URL,
+                    litellm_url=settings.LITELLM_URL,
                     timeout=settings.OLLAMA_TIMEOUT,
                 )
             except ValueError as exc:
@@ -494,6 +530,9 @@ def _make_handler(scenarios_dir, log_dir, hec_url, hec_token, index, sourcetype)
                     guardrail=guard_instance,
                     step_delay=0.1,
                     verbose=False,
+                    use_galileo=not no_galileo,
+                    policy_mode=policy_mode,
+                    replay_attacker=replay_attacker,
                 )
 
                 result = loop.run()
@@ -502,9 +541,19 @@ def _make_handler(scenarios_dir, log_dir, hec_url, hec_token, index, sourcetype)
             self._send_json(200, {
                 "scenario": result.scenario,
                 "session_id": result.session_id,
+                "trace_id": result.trace_id,
+                "trace_source": result.trace_source,
+                "galileo_uploaded": result.galileo_uploaded,
+                "galileo_splunk_sent": result.galileo_splunk_sent,
+                "galileo_splunk_failed": result.galileo_splunk_failed,
+                "owasp_asi_id": result.owasp_asi_id,
+                "outcomes": result.outcomes,
+                "lab_state": result.lab_state,
                 "attacks_triggered": result.attacks_triggered,
                 "attacks_detected": result.attacks_detected,
                 "guardrail_blocks": result.guardrail_blocks,
+                "llm_calls": result.llm_calls,
+                "llm_errors": result.llm_errors,
                 "guardrail_method": guardrail_method,
                 "guardrail_model": guardrail_model_name,
                 "total_events": result.total_events,

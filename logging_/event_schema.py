@@ -36,6 +36,8 @@ class AgentEvent:
     agent_role: str          # e.g. customer_service_rep, soc_analyst
     agent_trust_level: str   # low | medium | high | privileged
     workflow_id: str
+    trace_id: str
+    owasp_asi_id: str
 
     # ── Pipeline State ────────────────────────────────────────────────────
     event_type: str
@@ -94,6 +96,8 @@ class AgentEvent:
         # identity
         agent_role: str = "",
         agent_trust_level: str = "medium",
+        trace_id: str = "",
+        owasp_asi_id: str = "",
         # pipeline
         step_number: int = 0,
         total_steps: int = 0,
@@ -140,6 +144,8 @@ class AgentEvent:
             agent_role=agent_role,
             agent_trust_level=agent_trust_level,
             workflow_id=workflow_id,
+            trace_id=trace_id,
+            owasp_asi_id=owasp_asi_id,
             event_type=event_type,
             step_number=step_number,
             total_steps=total_steps,
