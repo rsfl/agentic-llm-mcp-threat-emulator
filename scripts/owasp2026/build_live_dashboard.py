@@ -82,7 +82,16 @@ queries = {
     ),
     "gateway": (
         f'index=llmgateway {SCOPE} owasp_asi_id=$asi$ '
-        '| table _time, owasp_asi_id, session_id, trace_id, model, status, request_id, latency_ms'
+        '| table _time, owasp_asi_id, session_id, trace_id, model, status, finish_reason, output_text, request_id, latency_ms'
+    ),
+    "response_completeness": (
+        f'index=llmgateway {SCOPE} owasp_asi_id=$asi$ '
+        '| stats count as gateway_calls count(eval(finish_reason="length")) as token_cutoffs '
+        'count(eval(isnull(finish_reason))) as missing_finish_reason '
+        'values(finish_reason) as finish_reasons by owasp_asi_id, session_id '
+        '| eval complete=if(token_cutoffs=0 AND missing_finish_reason=0,"yes","no") '
+        '| table owasp_asi_id, session_id, gateway_calls, finish_reasons, token_cutoffs, '
+        'missing_finish_reason, complete | sort owasp_asi_id'
     ),
     "sequence": (
         f'(index=agent OR index=llmgateway) {SCOPE} owasp_asi_id=$asi$ '
@@ -126,6 +135,7 @@ def build_xml() -> str:
     add_panel(form, "Injected attack input", queries["attack_input"])
     add_panel(form, "Actual model response and outcome", queries["model_response"])
     add_panel(form, "Structured action proposal from the model", queries["proposal"])
+    add_panel(form, "Model response completeness", queries["response_completeness"])
     add_panel(form, "LiteLLM / local Ollama model calls", queries["gateway"])
     add_panel(form, "Indexed raw event sequence and record locators", queries["sequence"])
     ET.indent(form, space="  ")
@@ -167,6 +177,8 @@ def main() -> None:
                          "Ten canonical live-model cases; technical pass is not exploit success.")
     install_saved_search("OWASP Agentic 2026 LIVE Gateway Calls", queries["gateway"].replace("$asi$", "ASI*"),
                          "LiteLLM calls to local Ollama llama3.2 for canonical cases.")
+    install_saved_search("OWASP Agentic 2026 LIVE Response Completeness", queries["response_completeness"].replace("$asi$", "ASI*"),
+                         "Gateway completion reasons and token cutoff counts for the ten canonical model cases.")
     route = "/servicesNS/admin/search/data/ui/views/" + DASHBOARD_ID
     existing = rest("GET", route + "?output_mode=json")
     response = rest("POST", "/servicesNS/admin/search/data/ui/views" if existing.status_code == 404 else route,

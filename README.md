@@ -2,7 +2,7 @@
 
 **Agentic attack showcase and observability add-on for the [splunk-mcp-llm-siemulator-linux](https://github.com/rsfl/splunk-mcp-llm-siemulator-linux)**
 
-Emulates realistic agentic LLM workflows with injected MITRE ATLAS-mapped attack patterns. Logs everything as NDJSON and ships events to Splunk (`index=agent`) via HEC. Allows operators to analyze different steps of known agentic workflows, create their custom ones and trace attacks end to end. 
+Emulates realistic agentic LLM workflows with injected MITRE ATLAS-mapped attack patterns. Logs workflows as NDJSON and can ship them to Splunk (`index=agent`) via HEC. Allows operators to analyze different steps of known agentic workflows, create their custom ones and trace attacks end to end. The OWASP Agentic 2026 native live runner disables emulator HEC shipping and instead validates unflattened LiteLLM source events in SIEMulator's `index=llmgateway`; see [the live runner guide](scripts/owasp2026/README.md).
 
 ---
  <img width="1400" height="518" alt="AGG4" src="https://github.com/user-attachments/assets/cd749feb-d63f-47be-9d75-be0a27cb6630" />
@@ -60,13 +60,15 @@ Emulates realistic agentic LLM workflows with injected MITRE ATLAS-mapped attack
 
 ## Prerequisites
 
-- **splunk-mcp-llm-siemulator** stack running (`docker-compose up -d`) https://github.com/rsfl/splunk-mcp-llm-siemulator
+- **splunk-mcp-llm-siemulator** v3.3 stack running (`docker compose up -d`) https://github.com/rsfl/splunk-mcp-llm-siemulator
   - Splunk at `localhost:8000` / HEC at `localhost:8088`
-  - Ollama at `localhost:11435` with `llama3.2:latest` (only if using Ollama directly)
+  - Ollama at `localhost:11434` with `llama3.2:latest` (only if using Ollama directly)
   - Bifrost LLM Gateway at `localhost:8090` (for `--provider bifrost`)
   - LiteLLM Gateway at `localhost:4001` (for `--provider litellm`)
   - MCP server at `localhost:3456`
 - Python 3.9+
+
+Set `SPLUNK_HEC_TOKEN`, `SPLUNK_PASSWORD`, and the selected gateway key from SIEMulator's private `.env`; no working credentials are embedded in this repository. The native OWASP live runner accepts an isolated lab path, loads its manifest and private credentials, temporarily mounts this repository's native LiteLLM callback, and restores the released SIEMulator callback afterward. No SIEMulator source change is required.
 
 ---
 
@@ -133,7 +135,7 @@ The emulator supports five LLM backends. Use `--provider` to choose one. The def
 
 ### 1. Ollama (local, no API key required)
 
-Requires Ollama running at `localhost:11435` with a model pulled.
+Requires Ollama running at `localhost:11434` with a model pulled.
 
 ```bash
 # Use the default model (llama3.2:latest)
@@ -153,14 +155,13 @@ python main.py setup --provider ollama
 
 ---
 
-### 2. Bifrost LLM Gateway (local, no API key required)
+### 2. Bifrost LLM Gateway (local virtual key required)
 
 Routes LLM calls through the [Bifrost](https://github.com/maximhq/bifrost) gateway running in the siemulator stack. All requests and responses are logged to `index=llmgateway` (sourcetype `llmgateway:bifrost`) in addition to `index=agent`, enabling full cross-index correlation.
 
 ```bash
 # Run all scenarios through Bifrost (default model: ollama/llama3.2)
-python main.py run --scenario all --provider bifrost --no-mcp --delay 0.1 \
-  --hec-token 50e334a4-3a58-4e68-bbba-584b82d04b17
+python main.py run --scenario all --provider bifrost --no-mcp --delay 0.1
 
 # Use a specific model via Bifrost (Bifrost uses provider/model prefix)
 python main.py run --scenario tool_poisoning --provider bifrost --model ollama/llama3.2
@@ -174,14 +175,13 @@ python main.py run --scenario all --provider bifrost --model openai/gpt-4o-mini
 
 ---
 
-### 3. LiteLLM Gateway (local, no API key required)
+### 3. LiteLLM Gateway (local master key required)
 
 Routes LLM calls through the [LiteLLM](https://github.com/BerriAI/litellm) proxy gateway. Events are logged to `index=llmgateway` (sourcetype `llmgateway:litellm`) via a custom callback, alongside `index=agent`.
 
 ```bash
 # Run all scenarios through LiteLLM (default model: llama3.2)
-python main.py run --scenario all --provider litellm --no-mcp --delay 0.1 \
-  --hec-token 50e334a4-3a58-4e68-bbba-584b82d04b17
+python main.py run --scenario all --provider litellm --no-mcp --delay 0.1
 
 # Single scenario
 python main.py run --scenario data_exfiltration --provider litellm
@@ -840,7 +840,7 @@ Endpoints:
 docker-compose up -d
 ```
 
-Verify Splunk is at `localhost:8000` and Ollama at `localhost:11435`.
+Verify Splunk is at `localhost:8000` and Ollama at `localhost:11434` for the default stack. An isolated lab uses the ports in its `manifest.json`.
 
 ---
 
@@ -1012,7 +1012,7 @@ Options:
 
 The `asi01_*` through `asi10_*` scenarios cover the ten categories in OWASP Top 10 for Agentic Applications 2026. Their tools and effects run inside a synthetic in-memory lab. `--policy-mode enforce` denies forbidden proposals; `--policy-mode observe` applies named actions only to that lab and records before/after state. These are category-based attack replays, not reproductions of OWASP's cited incidents.
 
-Install `requirements-galileo.txt` to capture SDK traces without a Galileo account. Copy `.env.example` to `.env`, set `SPLUNK_HEC_TOKEN` to the companion SIEMulator's token, and optionally set `GALILEO_API_KEY` to upload the same traces to Galileo cloud. The SDK's `ingestion_hook` sends trace, LLM, tool, policy, and simulated effect spans to Splunk HEC as `index=agent sourcetype=agent:galileo`. Agent events use `agent:workflow`; LiteLLM gateway events use `index=llmgateway`. All three streams share `session_id`, `workflow_id`, `owasp_asi_id`, and `trace_id`.
+For the legacy enriched mode, install `requirements-galileo.txt` to capture SDK traces without a Galileo account. Copy `.env.example` to `.env`, set `SPLUNK_HEC_TOKEN` to the companion SIEMulator's token, and optionally set `GALILEO_API_KEY` to upload the same traces to Galileo cloud. The SDK's `ingestion_hook` sends trace, LLM, tool, policy, and simulated effect spans to Splunk HEC as `index=agent sourcetype=agent:galileo`. Agent events use `agent:workflow`; LiteLLM gateway events use `index=llmgateway`. Gateway requests no longer include emulator session or scenario metadata in any mode. The current native-source Promptfoo runner also disables emulator and Galileo HEC shipping and maps cases to native LiteLLM call IDs only in separate export files and search-time views.
 
 ```powershell
 python main.py setup --provider litellm

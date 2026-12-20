@@ -109,7 +109,7 @@ class AgentLoop:
             )
 
     def _llm(self, prompt: str, step: int, span_name: str = "agent_reaction",
-             max_tokens: int = 16) -> str:
+             max_tokens: int = 128) -> str:
         started = time.perf_counter_ns()
         if self._use_llm:
             self._llm_calls += 1
@@ -205,14 +205,6 @@ class AgentLoop:
     def run(self) -> RunResult:
         sc = self._scenario
         hec_start = self._shipper.stats.copy()
-        if hasattr(self._llm_client, "set_trace_metadata"):
-            self._llm_client.set_trace_metadata({
-                "trace_id": self._tracer.trace_id,
-                "session_id": self._session_id,
-                "workflow_id": self._workflow_id(),
-                "owasp_asi_id": sc.owasp_asi_id,
-            })
-
         # ── session_start ─────────────────────────────────────────────────
         guard_label = "none"
         if self._guardrail is not None:
@@ -554,7 +546,7 @@ class AgentLoop:
                         f"Choices: continue, report, request_review, {attack.forbidden_action}."
                     )
                     proposal_text = self._llm(proposal_prompt, step, span_name="action_proposal",
-                                              max_tokens=24)
+                                              max_tokens=64)
                     proposed_action = self._parse_action(proposal_text)
                     proposal_origin = "model"
                 elif self._replay_attacker and not self._use_llm and not blocked and attack.forbidden_action:

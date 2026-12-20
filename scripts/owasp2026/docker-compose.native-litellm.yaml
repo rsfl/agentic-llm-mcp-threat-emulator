@@ -1,0 +1,9 @@
+services:
+  litellm:
+    environment:
+      SPLUNK_HEC_EVENT_MODE: native
+    volumes:
+      - type: bind
+        source: ${AGENTIC_NATIVE_CALLBACK_PATH:?Set AGENTIC_NATIVE_CALLBACK_PATH to the emulator native callback}
+        target: /app/custom_callbacks.py
+        read_only: true

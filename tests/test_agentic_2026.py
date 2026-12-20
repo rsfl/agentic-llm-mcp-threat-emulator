@@ -331,10 +331,8 @@ class Agentic2026Tests(unittest.TestCase):
         self.assertEqual(1, shipper.stats["sent"])
         self.assertEqual(1, shipper.stats["failed"])
 
-    def test_litellm_request_carries_splunk_correlation_fields(self):
+    def test_litellm_request_omits_emulator_metadata(self):
         client = GatewayClient("http://localhost:4001", "local-key", "llama3.2", "litellm")
-        client.set_trace_metadata({"trace_id": "trace-1", "session_id": "session-1",
-                                   "workflow_id": "workflow-1", "owasp_asi_id": "ASI06"})
 
         class Response:
             def raise_for_status(self):
@@ -345,8 +343,7 @@ class Agentic2026Tests(unittest.TestCase):
 
         with patch("emulator.gateway_client.requests.post", return_value=Response()) as post:
             self.assertEqual("done", client.generate("prompt"))
-        self.assertEqual("trace-1", post.call_args.kwargs["json"]["metadata"]["trace_id"])
-        self.assertEqual("ASI06", post.call_args.kwargs["json"]["metadata"]["owasp_asi_id"])
+        self.assertNotIn("metadata", post.call_args.kwargs["json"])
 
 
 if __name__ == "__main__":

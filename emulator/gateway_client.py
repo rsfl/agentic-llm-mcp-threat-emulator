@@ -32,25 +32,21 @@ class GatewayClient(BaseLLMClient):
         self.provider = provider_name
         self._timeout = timeout
         self._canned_index = 0
-        self._trace_metadata: dict = {}
-
-    def set_trace_metadata(self, metadata: dict) -> None:
-        self._trace_metadata = dict(metadata)
 
     def generate(self, prompt: str, temperature: float = 0.7, max_tokens: int = 200) -> str:
         if requests is None:
             raise GatewayError("requests library not installed")
         try:
+            payload = {
+                "model": self.model,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "stream": False,
+            }
             resp = requests.post(
                 self._completions_url,
-                json={
-                    "model": self.model,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                    "stream": False,
-                    "metadata": self._trace_metadata,
-                },
+                json=payload,
                 headers={
                     "Authorization": f"Bearer {self._api_key}",
                     "Content-Type": "application/json",
